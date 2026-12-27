@@ -1,30 +1,129 @@
 package com.idmlite.wrapper
 
 import android.annotation.SuppressLint
+import android.graphics.Color
 import android.os.Bundle
+import android.text.InputType
+import android.view.Gravity
+import android.view.View
+import android.view.inputmethod.EditorInfo
 import android.webkit.CookieManager
 import android.webkit.URLUtil
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import org.json.JSONObject
 import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URLEncoder
 import kotlin.concurrent.thread
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var webView: WebView
+    private lateinit var urlBar: EditText
+    private lateinit var progressBar: ProgressBar
+
+    private val queueUrl = "http://127.0.0.1:8080"
     private val idmAddEndpoint = "http://127.0.0.1:8080/api/add"
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        webView = WebView(this)
-        setContentView(webView)
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#0F172A"))
+        }
+
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setBackgroundColor(Color.parseColor("#1E293B"))
+            setPadding(12, 10, 12, 10)
+        }
+
+        val backBtn = Button(this).apply {
+            text = "Back"
+            textSize = 12f
+            setOnClickListener {
+                if (webView.canGoBack()) {
+                    webView.goBack()
+                } else {
+                    loadPage(queueUrl)
+                }
+            }
+        }
+
+        urlBar = EditText(this).apply {
+            hint = "Enter URL or search..."
+            inputType = InputType.TYPE_TEXT_VARIATION_URI
+            imeOptions = EditorInfo.IME_ACTION_GO
+            singleLine = true
+            setTextColor(Color.WHITE)
+            setHintTextColor(Color.parseColor("#94A3B8"))
+            setBackgroundColor(Color.parseColor("#0F172A"))
+            setPadding(20, 14, 20, 14)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = 8
+                marginEnd = 8
+            }
+            setOnEditorActionListener { _, actionId, _ ->
+                if (actionId == EditorInfo.IME_ACTION_GO || actionId == EditorInfo.IME_ACTION_DONE) {
+                    loadPage(text.toString())
+                    true
+                } else {
+                    false
+                }
+            }
+        }
+
+        val goBtn = Button(this).apply {
+            text = "Go"
+            textSize = 12f
+            setOnClickListener { loadPage(urlBar.text.toString()) }
+        }
+
+        val queueBtn = Button(this).apply {
+            text = "Queue"
+            textSize = 12f
+            setOnClickListener { loadPage(queueUrl) }
+        }
+
+        bar.addView(backBtn)
+        bar.addView(urlBar)
+        bar.addView(goBtn)
+        bar.addView(queueBtn)
+
+        progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                8
+            )
+        }
+
+        webView = WebView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+        }
+
+        root.addView(bar)
+        root.addView(progressBar)
+        root.addView(webView)
+        setContentView(root)
 
         val cookieManager = CookieManager.getInstance()
         cookieManager.setAcceptCookie(true)
@@ -33,6 +132,19 @@ class MainActivity : AppCompatActivity() {
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
+            loadWithOverviewMode = true
+            useWideViewPort = true
+        }
+
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                progressBar.progress = newProgress
+                progressBar.visibility = if (newProgress in 1..99) {
+                    View.VISIBLE
+                } else {
+                    View.GONE
+                }
+            }
         }
 
         webView.webViewClient = object : WebViewClient() {
@@ -40,8 +152,15 @@ class MainActivity : AppCompatActivity() {
                 view: WebView,
                 request: WebResourceRequest
             ): Boolean {
-                view.loadUrl(request.url.toString())
+                val target = request.url.toString()
+                urlBar.setText(target)
+                view.loadUrl(target)
                 return true
+            }
+
+            override fun onPageFinished(view: WebView, url: String) {
+                super.onPageFinished(view, url)
+                urlBar.setText(url)
             }
         }
 
@@ -58,7 +177,22 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        webView.loadUrl("http://127.0.0.1:8080")
+        loadPage(queueUrl)
+    }
+
+    private fun loadPage(raw: String) {
+        val input = raw.trim()
+        if (input.isEmpty()) return
+
+        val target = when {
+            input.startsWith("http://") || input.startsWith("https://") -> input
+            input.startsWith("127.0.0.1") || input.startsWith("localhost") -> "http://$input"
+            input.contains(".") && !input.contains(" ") -> "https://$input"
+            else -> "https://duckduckgo.com/?q=" + URLEncoder.encode(input, "UTF-8")
+        }
+
+        urlBar.setText(target)
+        webView.loadUrl(target)
     }
 
     private fun postToIdmWeb(

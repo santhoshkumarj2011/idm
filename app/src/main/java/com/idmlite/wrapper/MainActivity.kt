@@ -67,7 +67,7 @@ class MainActivity : AppCompatActivity() {
             hint = "Enter URL or search..."
             inputType = InputType.TYPE_TEXT_VARIATION_URI
             imeOptions = EditorInfo.IME_ACTION_GO
-            singleLine = true
+            setSingleLine()
             setTextColor(Color.WHITE)
             setHintTextColor(Color.parseColor("#94A3B8"))
             setBackgroundColor(Color.parseColor("#0F172A"))

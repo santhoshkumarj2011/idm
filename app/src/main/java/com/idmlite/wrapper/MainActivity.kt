@@ -134,6 +134,8 @@ class MainActivity : AppCompatActivity() {
             domStorageEnabled = true
             loadWithOverviewMode = true
             useWideViewPort = true
+            setSupportMultipleWindows(false)
+            javaScriptCanOpenWindowsAutomatically = false
         }
 
         webView.webChromeClient = object : WebChromeClient() {
@@ -153,6 +155,10 @@ class MainActivity : AppCompatActivity() {
                 request: WebResourceRequest
             ): Boolean {
                 val target = request.url.toString()
+                if (!isHttpOrHttps(target)) {
+                    // Block data:, javascript:, intent:, and other non-HTTP(S) probes
+                    return true
+                }
                 urlBar.setText(target)
                 view.loadUrl(target)
                 return true
@@ -160,11 +166,14 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageFinished(view: WebView, url: String) {
                 super.onPageFinished(view, url)
-                urlBar.setText(url)
+                if (isHttpOrHttps(url)) {
+                    urlBar.setText(url)
+                }
             }
         }
 
         webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, _ ->
+            if (!isHttpOrHttps(url)) return@setDownloadListener
             val cookie = cookieManager.getCookie(url) ?: ""
             val guessedName = URLUtil.guessFileName(url, contentDisposition, mimeType)
 
@@ -178,6 +187,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         loadPage(queueUrl)
+    }
+
+    private fun isHttpOrHttps(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        return url.startsWith("http://", ignoreCase = true) ||
+            url.startsWith("https://", ignoreCase = true)
     }
 
     private fun loadPage(raw: String) {

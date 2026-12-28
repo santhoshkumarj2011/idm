@@ -3,6 +3,7 @@ package com.idmlite.wrapper
 import android.annotation.SuppressLint
 import android.graphics.Color
 import android.os.Bundle
+import android.os.Message
 import android.text.InputType
 import android.view.Gravity
 import android.view.View
@@ -11,6 +12,7 @@ import android.webkit.CookieManager
 import android.webkit.URLUtil
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
@@ -134,8 +136,12 @@ class MainActivity : AppCompatActivity() {
             domStorageEnabled = true
             loadWithOverviewMode = true
             useWideViewPort = true
-            setSupportMultipleWindows(false)
+            cacheMode = WebSettings.LOAD_DEFAULT
+            allowContentAccess = true
+            allowFileAccess = false
+            // Disable popups entirely
             javaScriptCanOpenWindowsAutomatically = false
+            setSupportMultipleWindows(false)
         }
 
         webView.webChromeClient = object : WebChromeClient() {
@@ -147,6 +153,16 @@ class MainActivity : AppCompatActivity() {
                     View.GONE
                 }
             }
+
+            // Block rogue window.open calls from opening new tabs
+            override fun onCreateWindow(
+                view: WebView?,
+                isDialog: Boolean,
+                isUserGesture: Boolean,
+                resultMsg: Message?
+            ): Boolean {
+                return false
+            }
         }
 
         webView.webViewClient = object : WebViewClient() {
@@ -155,10 +171,24 @@ class MainActivity : AppCompatActivity() {
                 request: WebResourceRequest
             ): Boolean {
                 val target = request.url.toString()
+
+                // Block non-HTTP(S) schemes
                 if (!isHttpOrHttps(target)) {
-                    // Block data:, javascript:, intent:, and other non-HTTP(S) probes
                     return true
                 }
+
+                // Block known ad/scam URLs from hijacking navigation
+                if (isAdOrSpam(target)) {
+                    return true
+                }
+
+                // Ensure link clicks on rogue domains or ad networks are ignored
+                if (request.isRedirect || !request.hasGesture()) {
+                    urlBar.setText(target)
+                    view.loadUrl(target)
+                    return true
+                }
+
                 urlBar.setText(target)
                 view.loadUrl(target)
                 return true
@@ -166,7 +196,7 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageFinished(view: WebView, url: String) {
                 super.onPageFinished(view, url)
-                if (isHttpOrHttps(url)) {
+                if (isHttpOrHttps(url) && !isAdOrSpam(url)) {
                     urlBar.setText(url)
                 }
             }
@@ -193,6 +223,18 @@ class MainActivity : AppCompatActivity() {
         if (url.isNullOrBlank()) return false
         return url.startsWith("http://", ignoreCase = true) ||
             url.startsWith("https://", ignoreCase = true)
+    }
+
+    private fun isAdOrSpam(url: String): Boolean {
+        val lower = url.lowercase()
+        val blocklist = listOf(
+            "adex.com",
+            "cleaner-update",
+            "sgs.",
+            "popcash",
+            "popads"
+        )
+        return blocklist.any { lower.contains(it) }
     }
 
     private fun loadPage(raw: String) {

@@ -9,6 +9,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.inputmethod.EditorInfo
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.URLUtil
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -36,6 +37,101 @@ class MainActivity : AppCompatActivity() {
 
     private val queueUrl = "http://127.0.0.1:8080"
     private val idmAddEndpoint = "http://127.0.0.1:8080/api/add"
+
+    private val snifferJs = """
+        (function() {
+          if (window.__idmSnifferInstalled) return;
+          window.__idmSnifferInstalled = true;
+          const seen = new Set();
+          const mediaRe = /\.(mkv|mp4|webm|m3u8|mpd|zip|rar|7z|apk)(\?|#|$)/i;
+
+          function report(rawUrl, fallbackName) {
+            if (!rawUrl || typeof rawUrl !== 'string') return;
+            let absUrl = rawUrl;
+            try { absUrl = new URL(rawUrl, location.href).href; } catch (e) {}
+            if (!/^https?:\/\//i.test(absUrl)) return;
+            if (!mediaRe.test(absUrl) || seen.has(absUrl)) return;
+            seen.add(absUrl);
+            const name = fallbackName || decodeURIComponent(absUrl.split('/').pop().split('?')[0] || 'download.bin');
+            if (window.IdmBridge && window.IdmBridge.sendToIdm) {
+              window.IdmBridge.sendToIdm(absUrl, name);
+            }
+          }
+
+          const origFetch = window.fetch;
+          if (origFetch) {
+            window.fetch = function(...args) {
+              const reqUrl = typeof args[0] === 'string' ? args[0] : (args[0] && args[0].url);
+              report(reqUrl);
+              return origFetch.apply(this, args).then(res => {
+                report(res.url);
+                return res;
+              });
+            };
+          }
+
+          const origOpen = XMLHttpRequest.prototype.open;
+          XMLHttpRequest.prototype.open = function(method, url) {
+            this.addEventListener('load', function() {
+              report(this.responseURL || url);
+            });
+            return origOpen.apply(this, arguments);
+          };
+
+          function scanDom() {
+            document.querySelectorAll('a[href], video[src], source[src], [data-src]').forEach(el => {
+              const candidate = el.href || el.currentSrc || el.src || el.getAttribute('data-src');
+              report(candidate, el.getAttribute('download') || '');
+            });
+          }
+
+          document.addEventListener('click', function(e) {
+            const el = e.target && e.target.closest ? e.target.closest('a,button,[data-url],[data-href]') : null;
+            if (!el) return;
+            const candidate = el.href || el.getAttribute('data-url') || el.getAttribute('data-href');
+            if (candidate && mediaRe.test(candidate)) {
+              e.preventDefault();
+              e.stopPropagation();
+              report(candidate, el.getAttribute('download') || '');
+            }
+          }, true);
+
+          const startObserver = () => {
+            scanDom();
+            if (!document.body) return;
+            new MutationObserver(scanDom).observe(document.body, { childList: true, subtree: true });
+          };
+          if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', startObserver);
+          } else {
+            startObserver();
+          }
+        })();
+    """.trimIndent()
+
+    inner class IdmBridge {
+        @JavascriptInterface
+        fun sendToIdm(url: String, filename: String) {
+            runOnUiThread {
+                if (!isHttpOrHttps(url) || isAdOrSpam(url)) return@runOnUiThread
+                val cookie = CookieManager.getInstance().getCookie(url) ?: ""
+                val cleanName = filename.ifBlank {
+                    URLUtil.guessFileName(url, null, null)
+                }
+                Toast.makeText(
+                    this@MainActivity,
+                    "Sniffed: $cleanName",
+                    Toast.LENGTH_SHORT
+                ).show()
+                postToIdmWeb(
+                    url = url,
+                    filename = cleanName,
+                    cookie = cookie,
+                    userAgent = webView.settings.userAgentString
+                )
+            }
+        }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -139,10 +235,11 @@ class MainActivity : AppCompatActivity() {
             cacheMode = WebSettings.LOAD_DEFAULT
             allowContentAccess = true
             allowFileAccess = false
-            // Disable popups entirely
             javaScriptCanOpenWindowsAutomatically = false
             setSupportMultipleWindows(false)
         }
+
+        webView.addJavascriptInterface(IdmBridge(), "IdmBridge")
 
         webView.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
@@ -154,7 +251,6 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            // Block rogue window.open calls from opening new tabs
             override fun onCreateWindow(
                 view: WebView?,
                 isDialog: Boolean,
@@ -171,33 +267,19 @@ class MainActivity : AppCompatActivity() {
                 request: WebResourceRequest
             ): Boolean {
                 val target = request.url.toString()
-
-                // Block non-HTTP(S) schemes
-                if (!isHttpOrHttps(target)) {
-                    return true
-                }
-
-                // Block known ad/scam URLs from hijacking navigation
-                if (isAdOrSpam(target)) {
-                    return true
-                }
-
-                // Ensure link clicks on rogue domains or ad networks are ignored
-                if (request.isRedirect || !request.hasGesture()) {
+                if (!isHttpOrHttps(target)) return true
+                if (isAdOrSpam(target)) return true
+                if (request.isForMainFrame) {
                     urlBar.setText(target)
-                    view.loadUrl(target)
-                    return true
                 }
-
-                urlBar.setText(target)
-                view.loadUrl(target)
-                return true
+                return false
             }
 
             override fun onPageFinished(view: WebView, url: String) {
                 super.onPageFinished(view, url)
                 if (isHttpOrHttps(url) && !isAdOrSpam(url)) {
                     urlBar.setText(url)
+                    view.evaluateJavascript(snifferJs, null)
                 }
             }
         }
